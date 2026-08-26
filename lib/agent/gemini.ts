@@ -27,7 +27,7 @@ export interface AgentTurnResult {
   proposals: EscalationProposal[];
 }
 
-const CHAT_MODEL = process.env.GEMINI_CHAT_MODEL || "gemini-2.5-flash";
+const CHAT_MODEL = process.env.GEMINI_CHAT_MODEL || "gemini-3.6-flash";
 const MAX_TOOL_ITERATIONS = 6;
 
 let _genAI: GoogleGenerativeAI | null = null;
@@ -59,18 +59,28 @@ export async function runAgentTurn(
     tools: [{ functionDeclarations: toolDeclarations }],
   });
 
-  const chat = model.startChat({ history: toGeminiHistory(history) });
+  // The conversation is managed manually (not via startChat/ChatSession):
+  // the SDK's ChatSession sends functionResponse turns with role "function",
+  // which current Gemini models reject — they expect role "user".
+  const contents: Content[] = [
+    ...toGeminiHistory(history),
+    { role: "user", parts: [{ text: userMessage }] },
+  ];
 
   const toolTrace: ToolCallResult[] = [];
   const proposals: EscalationProposal[] = [];
 
-  let result = await chat.sendMessage(userMessage);
+  let result = await model.generateContent({ contents });
   let response = result.response;
 
   let iterations = 0;
   while (iterations < MAX_TOOL_ITERATIONS) {
     const calls = response.functionCalls();
     if (!calls || calls.length === 0) break;
+
+    const modelTurn = response.candidates?.[0]?.content;
+    if (!modelTurn) break;
+    contents.push({ role: "model", parts: modelTurn.parts });
 
     const responseParts: Part[] = [];
     for (const call of calls) {
@@ -95,7 +105,8 @@ export async function runAgentTurn(
       });
     }
 
-    result = await chat.sendMessage(responseParts);
+    contents.push({ role: "user", parts: responseParts });
+    result = await model.generateContent({ contents });
     response = result.response;
     iterations++;
   }
