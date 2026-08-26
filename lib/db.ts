@@ -1,8 +1,31 @@
 import Database from "better-sqlite3";
 import path from "path";
 import fs from "fs";
+import os from "os";
 
-const DB_PATH = path.join(process.cwd(), "data", "parcelpilot.db");
+const LOCAL_DB_PATH = path.join(process.cwd(), "data", "parcelpilot.db");
+
+// On Vercel the deployed function's filesystem is read-only, but SQLite needs
+// write access (WAL journal + escalation writes). The DB is seeded during the
+// build (see vercel.json), bundled with the function, and copied to /tmp on
+// cold start. During `vercel build` itself the workspace IS writable, so the
+// seed/ingest scripts keep targeting data/ — the writability probe below is
+// what distinguishes the two contexts.
+function resolveDbPath(): string {
+  if (!process.env.VERCEL) return LOCAL_DB_PATH;
+  try {
+    fs.accessSync(path.dirname(LOCAL_DB_PATH), fs.constants.W_OK);
+    return LOCAL_DB_PATH;
+  } catch {
+    const tmpPath = path.join(os.tmpdir(), "parcelpilot.db");
+    if (!fs.existsSync(tmpPath) && fs.existsSync(LOCAL_DB_PATH)) {
+      fs.copyFileSync(LOCAL_DB_PATH, tmpPath);
+    }
+    return tmpPath;
+  }
+}
+
+const DB_PATH = resolveDbPath();
 
 let _db: Database.Database | null = null;
 
